@@ -29,28 +29,24 @@
 
 // Official Microsoft Xbox Wireless Controller (Model 1708, 0x045E:0x02FD, fw 0x0903)
 // Bluetooth HID Report Descriptor — verified against Linux hid-input and Android's
-// /system/usr/keylayout/Vendor_045e_Product_02fd.kl:
-//   Input Report ID 0x01 (21 bytes total):
+// /system/usr/keylayout/Vendor_045e_Product_02fd.kl. Axis layout is byte-identical to
+// the real controller so Android's key layout maps it exactly like hardware:
+//   Input Report ID 0x01 (17 bytes total):
 //     [0]     Report ID (0x01)
 //     [1..2]  Left Stick X  (ABS_X,  uint16 LE, 0..65535, center 32768; + = right)
 //     [3..4]  Left Stick Y  (ABS_Y,  uint16 LE, 0..65535, center 32768; - = up, + = down)
 //     [5..6]  Right Stick X (ABS_Z,  uint16 LE, 0..65535, center 32768)
 //     [7..8]  Right Stick Y (ABS_RZ, uint16 LE, 0..65535, center 32768)
-//     [9..10] Right Stick X duplicated (ABS_RX usage Rx 0x33, same data as [5..6])
-//     [11..12]Right Stick Y duplicated (ABS_RY usage Ry 0x34, same data as [7..8])
-//     [13..14]Left Trigger  (ABS_BRAKE, 10-bit uint16 LE, 0..1023)
-//     [15..16]Right Trigger (ABS_GAS,   10-bit uint16 LE, 0..1023)
-//     [17]    D-Pad Hat Switch (ABS_HAT0X/Y, 4-bit 1..8 clockwise from N, 0=neutral)
-//     [18..19]Buttons 1..15 (A=0, B=1, X=3, Y=4, LB=6, RB=7, Start=11, Mode=12, LS=13, RS=14)
-//     [20]    Consumer AC Back (bit 0 = View/Select -> KEY_BACK 158 -> BUTTON_SELECT)
+//     [9..10] Left Trigger  (ABS_BRAKE, 10-bit uint16 LE, 0..1023)
+//     [11..12]Right Trigger (ABS_GAS,   10-bit uint16 LE, 0..1023)
+//     [13]    D-Pad Hat Switch (ABS_HAT0X/Y, 4-bit 1..8 clockwise from N, 0=neutral)
+//     [14..15]Buttons 1..15 (A=0, B=1, X=3, Y=4, LB=6, RB=7, Start=11, Mode=12, LS=13, RS=14)
+//     [16]    Consumer AC Back (bit 0 = View/Select -> KEY_BACK 158 -> BUTTON_SELECT)
 //   Output Report ID 0x03 (9 bytes total): Rumble actuator feedback
 //
 //   Axes are unsigned 0..65535 centered at 32768 for the sticks (the 12.5% flat the
 //   02fd.kl applies then matches real hardware; signed axes double it to 25% and make
-//   the sticks feel dead/erratic). The extra Rx/Ry (0x33/0x34) usages duplicate the
-//   right stick so Android also peers ABS_RX/ABS_RY — games (e.g. Call of Duty: Mobile)
-//   probe for a right stick via AXIS_RX/AXIS_RY; without them they fall back to an
-//   absolute camera-position mapping (the stick "snaps back to center" on release).
+//   the sticks feel dead/erratic).
 static const uint8_t XBOX_WIRELESS_HID_DESCRIPTOR[] = {
     0x05, 0x01,        // Usage Page (Generic Desktop Ctrls)
     0x09, 0x05,        // Usage (Game Pad)
@@ -69,17 +65,22 @@ static const uint8_t XBOX_WIRELESS_HID_DESCRIPTOR[] = {
     0x81, 0x02,        //     Input (Data,Var,Abs)
     0xC0,              //   End Collection
 
-    // Right Stick: Z (0x32), Rz (0x35) + Rx (0x33), Ry (0x34) duplicates —
-    // 16-bit unsigned 0..65535. Rx/Ry carry the same data as Z/Rz.
+    // Right Stick: Z (0x32), Rz (0x35) — 16-bit unsigned 0..65535.
+    // NOTE: do NOT add Rx/Ry (0x33/0x34) duplicates here. Android's
+    // Vendor_045e_Product_02fd.kl only maps 0x02->AXIS_Z and 0x05->AXIS_RZ,
+    // so Rx/Ry fall through to AXIS_GENERIC_2/AXIS_GENERIC_1 (0..1, center 0.5).
+    // Those extra half-axes shift the scanner-code order that Unity's legacy
+    // joystick input uses on Android, so games like Call of Duty: Mobile read the
+    // right-stick look axes as absolute positions and the camera "snaps back to
+    // center" when the stick self-centers. A real 0x045E:0x02FD exposes only
+    // X/Y/Z/Rz + BRAKE/GAS; match that exactly.
     0x09, 0x01,        //   Usage (Pointer)
     0xA1, 0x00,        //   Collection (Physical)
     0x09, 0x32,        //     Usage (Z)      -> ABS_Z      (right stick X)
     0x09, 0x35,        //     Usage (Rz)     -> ABS_RZ     (right stick Y)
-    0x09, 0x33,        //     Usage (Rx)     -> ABS_RX     (right stick X, duplicate)
-    0x09, 0x34,        //     Usage (Ry)     -> ABS_RY     (right stick Y, duplicate)
     0x15, 0x00,        //     Logical Minimum (0)
     0x27, 0xFF, 0xFF, 0x00, 0x00, // Logical Maximum (65535)
-    0x95, 0x04,        //     Report Count (4)
+    0x95, 0x02,        //     Report Count (2)
     0x75, 0x10,        //     Report Size (16)
     0x81, 0x02,        //     Input (Data,Var,Abs)
     0xC0,              //   End Collection
@@ -678,8 +679,8 @@ Java_com_virtualcontroller_android_uinput_UInputNative_sendFrame(
     if (buttons & (1 << 10)) hid_btns |= (1u << 14); // RS Click
     const uint8_t ac_back = (buttons & (1 << 6)) ? 1 : 0; // View / Select
 
-    // New report layout (21 bytes): LX, LY, RX(Z), RY(Rz), RX(Rx), RY(Ry), LT10, RT10, hat, btns, ACBack
-    uint8_t report[21];
+    // New report layout (17 bytes): LX, LY, RX(Z), RY(Rz), LT10, RT10, hat, btns, ACBack
+    uint8_t report[17];
     report[0]  = 0x01; // Report ID 1
     report[1]  = (uint8_t)(lx_u16 & 0xFF);
     report[2]  = (uint8_t)((lx_u16 >> 8) & 0xFF);
@@ -689,18 +690,14 @@ Java_com_virtualcontroller_android_uinput_UInputNative_sendFrame(
     report[6]  = (uint8_t)((rx_u16 >> 8) & 0xFF);
     report[7]  = (uint8_t)(ry_u16 & 0xFF);   // Rz (right stick Y)
     report[8]  = (uint8_t)((ry_u16 >> 8) & 0xFF);
-    report[9]  = (uint8_t)(rx_u16 & 0xFF);   // Rx duplicate
-    report[10] = (uint8_t)((rx_u16 >> 8) & 0xFF);
-    report[11] = (uint8_t)(ry_u16 & 0xFF);   // Ry duplicate
-    report[12] = (uint8_t)((ry_u16 >> 8) & 0xFF);
-    report[13] = (uint8_t)(lt_u10 & 0xFF);
-    report[14] = (uint8_t)((lt_u10 >> 8) & 0x03);
-    report[15] = (uint8_t)(rt_u10 & 0xFF);
-    report[16] = (uint8_t)((rt_u10 >> 8) & 0x03);
-    report[17] = hat & 0x0F;
-    report[18] = (uint8_t)(hid_btns & 0xFF);
-    report[19] = (uint8_t)((hid_btns >> 8) & 0x7F);
-    report[20] = ac_back;
+    report[9]  = (uint8_t)(lt_u10 & 0xFF);
+    report[10] = (uint8_t)((lt_u10 >> 8) & 0x03);
+    report[11] = (uint8_t)(rt_u10 & 0xFF);
+    report[12] = (uint8_t)((rt_u10 >> 8) & 0x03);
+    report[13] = hat & 0x0F;
+    report[14] = (uint8_t)(hid_btns & 0xFF);
+    report[15] = (uint8_t)((hid_btns >> 8) & 0x7F);
+    report[16] = ac_back;
 
     struct uhid_event ev;
     memset(&ev, 0, sizeof(ev));
