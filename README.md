@@ -1,140 +1,226 @@
-# GhostPad — your controller, seen as an official Xbox Wireless Controller
+# 🎮 GhostPad
+
+**Your controller, seen as an official Xbox Wireless Controller.**
 
 ![Android Min SDK](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Shizuku Required](https://img.shields.io/badge/Shizuku-Required-FF6F00?style=for-the-badge)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)
+[![GitHub](https://img.shields.io/badge/GitHub-Foxnet%20Lab-181717?style=for-the-badge&logo=github)](https://github.com/Foxnet-Lab/GhostPad)
 
-GhostPad turns any gamepad — wired PowerA/Xbox Series X|S GIP controllers, generic Bluetooth
-HID gamepads, and Valve Steam Controllers — into a system-wide **Xbox Wireless Controller**
-(`BUS_BLUETOOTH`, `0x045E:0x02FD`) using elevated rootless permissions via
-[Shizuku](https://shizuku.rikka.app/). Games that refuse bus-virtual `uinput` pads (e.g. Call
-of Duty: Mobile) accept it natively over `/dev/uhid`. 
+Never buy a second controller just because a game is picky. GhostPad intercepts the
+gamepad you already own — a wired **PowerA / Xbox Series X|S** controller, a generic
+**Bluetooth HID** pad, a Valve **Steam Controller** — and re-presents it to Android as an
+official **Xbox Wireless Controller** (`BUS_BLUETOOTH`, `0x045E:0x02FD`) through
+[Shizuku](https://shizuku.rikka.app/) — **rootless**.
 
-This project is a specialized fork of [SonicDX12/SteamController-Android](https://github.com/SonicDX12/SteamController-Android), expanded to support generic Bluetooth HID controllers as its primary focus.
-
----
-
-## Why This Project Exists
-
-Many high-end Android mobile games boast official gamepad support, yet routinely ignore budget gamers who cannot or do not want to spend $50–$80 on an official Xbox or PlayStation controller. Meanwhile, perfectly usable $20–$30 Bluetooth gamepads (such as iPega, 8BitDo, and generic HID controllers) are left unrecognized by major titles:
-
-- **Call of Duty: Mobile**
-- **Apex Legends Mobile**
-- **Alien: Isolation**
-- **GRID Autosport**
-- **GTA: The Trilogy – The Definitive Edition**
-- **Dead Cells**
-- **Castlevania: Symphony of the Night**
-- **Pascal's Wager**
-- **Bloodstained: Ritual of the Night**
-- **Minecraft**
-- **Genshin Impact**
-- **Arknights: Endfield**
-- ...and many, many more.
-
-> *"I wanted a solution that would route my existing controller to be recognized as an Xbox 360 controller system-wide on Android—similar to the popular Windows tool **x360ce**—but couldn't find one..."*
->
-> ### ***"Fine, I'll do it myself."***
+Games that refuse `uinput`'s `BUS_VIRTUAL` devices (notably **Call of Duty: Mobile**)
+accept the real thing: a `/dev/uhid` device with the authentic Xbox Wireless HID report
+descriptor. Native button prompts, native aiming, no mapping hacks.
 
 ---
 
-> [!NOTE]
-> **Tested & Verified Hardware**: Real-world testing was conducted on an **iPega extendable HID controller**, successfully enabling native controller support in **Arknights: Endfield** via the virtual Xbox 360 controller.
+## Why GhostPad Exists
+
+Android's gamepad support is uneven: many flagship mobile games ship official controller
+support, yet only recognize *bona fide* console controllers. A perfectly good 20–30 €
+Bluetooth pad — or the wired PowerA you already use on your Xbox — gets ignored, or worse,
+half-mapped through a vendor's proprietary overlay.
+
+GhostPad stands between your physical controller and Android, translating its inputs into
+the exact HID reports an official Xbox Wireless Controller sends. To the OS **and** to the
+game, your controller *is* one.
+
+Games this unlocks or improves include:
+
+| | | | |
+|---|---|---|---|
+| Call of Duty: Mobile | Apex Legends Mobile | Alien: Isolation | GRID Autosport |
+| GTA: The Trilogy – DE | Dead Cells | Castlevania: SoTN | Pascal's Wager |
+| Bloodstained: RotN | Minecraft | Genshin Impact | Arknights: Endfield |
+
+…and essentially any title that gates controller support on a recognized VID/PID or on
+`BUS_BLUETOOTH` devices.
 
 ---
 
 ## How It Works
 
 ```
-Physical Bluetooth / USB Controller (iPega, 8BitDo, HID, Steam Controller)
-                          │
-                          ▼
-            Linux evdev (/dev/input/event*)
-                          │
-                          ▼
-             Exclusive Input Grab (EVIOCGRAB)
-            (Prevents double/ghost keypresses)
-                          │
-                          ▼
-     ControllerService & Motion/Button Mapping Pipeline
-                          │
-                          ▼
-          UInputService (via Shizuku / shell UID)
-                          │
-                          ▼
-             Linux /dev/uinput Kernel Device
-                          │
-                          ▼
-       System-Wide Virtual Xbox 360 Controller
-              (Recognized natively by Android & games)
+Physical controller (USB GIP / Bluetooth HID / Steam Controller)
+        │
+        ▼
+Exclusive grab — USB interrupt endpoint (claimInterface) or EVIOCGRAB
+        │         (physical inputs never leak to Android twice)
+        ▼
+ControllerService — GIP/XInput/HID report parsing → SteamControllerState
+        │
+        ▼
+Shizuku UserService (shell UID, no root) — input translation & mapping
+        │
+        ▼
+/dev/uhid  ──UHID_CREATE2──▶  Xbox Wireless Controller
+                              bus = BUS_BLUETOOTH (0x05)
+                              vid = 0x045E · pid = 0x02FD · ver = 0x0903
+                              └──── UHID_INPUT2 ▶ 17/21-byte Xbox HID reports
 ```
 
-1. **Input Interception (`evdev`)**: Intercepts low-level input events directly from `/dev/input/event*` nodes for connected Bluetooth/USB controllers.
-2. **Exclusive Input Grabbing (`EVIOCGRAB`)**: Grabs the physical controller exclusively at the Linux kernel level while active, preventing double-keypresses or ghost inputs in games.
-3. **Virtual Gamepad Creation (`/dev/uinput`)**: Spawns a real, system-wide virtual Xbox 360 controller via Shizuku (`shell` UID).
-4. **Game Recognition**: Games recognize a native Xbox 360 controller with standard button prompts and full compatibility.
+1. **Intercept** – Wired PowerA controllers are claimed at the USB level (GIP protocol:
+   power-on, button/trigger/stick reports, guide-button ACK, rumble). Bluetooth pad input
+   is grabbed exclusively via `EVIOCGRAB` on its `/dev/input/event*` node.
+2. **Translate** – Raw reports become a normalized controller state (sticks, triggers,
+   hat switch, buttons — with a 3-frame debounce for Steam's capacitive sensors).
+3. **Re-present** – A `/dev/uhid` device registers an *Xbox Wireless Controller* — the
+   same HID report descriptor, axes and button usages as the real 1708 pad, plus
+   `Rx`/`Ry` duplicates so Android exposes `AXIS_RX`/`AXIS_RY` (games use those to detect
+   the right stick; without them the camera can "snap back to center").
+4. **Play** – Games see an official wireless Xbox pad. The 50 Hz rumble thread forwards
+   `UHID_OUTPUT` force-feedback back to the physical controller.
+
+### Why `/dev/uhid` instead of `/dev/uinput`?
+
+`uinput` devices register as `BUS_VIRTUAL`, which many games (CODM included) ignore by
+design. `/dev/uhid` delivers the raw HID report descriptor to the kernel — Android
+classifies the device exactly like a physical Bluetooth pad: `bus=0x0005, vendor=0x045e,
+product=0x02fd`, with the stock `Vendor_045e_Product_02fd.kl` key layout.
 
 ---
 
 ## Features
 
-### Connection & Routing
-- **Generic Bluetooth HID Controllers**: Full support for any paired Bluetooth gamepad (iPega, 8BitDo, MOGA, generic HID controllers).
-- **Steam Controller Support**: Supports Valve Steam Controllers (2026 models) via Bluetooth LE or USB OTG (Puck dongle).
-- **Exclusive Access**: Employs Linux `EVIOCGRAB` to prevent physical inputs from leaking alongside virtual inputs.
-- **Auto-Start**: Automatically launches the controller service when a paired Bluetooth controller connects.
+### Supported controllers
+- **PowerA / Xbox Series X|S wired (GIP over USB, VID `0x20D6`)** — e.g. PowerA Advantage
+  Wired; no PID hardcoding, any PowerA GIP pad matches. Exclusive interface claim, GIP
+  power-on, rumble, Guide-button handling.
+- **Generic Bluetooth HID gamepads** — iPega, 8BitDo, MOGA, any paired pad; grab-and-route
+  with `EVIOCGRAB`.
+- **Valve Steam Controller** — USB OTG (Puck) and Bluetooth LE, full Valve GATT/Steam HID
+  protocol, lizard-mode management, battery status.
 
-### Emulation & Profiles
-- **Emulated Gamepads**: Xbox 360 (default for broadest game compatibility), Xbox One, DualShock 4, DualSense, and Switch Pro.
-- **Desktop Mode**: Maps controller inputs to virtual mouse movements and keyboard keys for Android TV and app navigation.
-- **Game Profile Auto-Switching**: Automatically switches mappings and profiles based on the foreground application.
-- **Notification Quick-Switch**: Cycle active emulated controller profiles directly from the status notification.
+### Emulation & routing
+- Virtual **Xbox Wireless Controller** (`0x045E:0x02FD`) for every gamepad profile.
+- **Desktop mode** — controller drives a real mouse cursor + keyboard keys (Android TV
+  friendly, with an IME-hard-keyboard fix).
+- **Foreground-app profile auto-switch** — a game bound to a profile loads automatically.
+- **Notification quick-switch** — cycle profiles without opening the app.
 
-### Tuning & Customization
-- **Stick Calibration**: Live dead zone tuning, center offset capture, Y-axis inversion, and 2D visualizer.
-- **Button Remapping**: Remap physical buttons to Xbox/PlayStation targets, keyboard keys, or system actions (such as taking screenshots).
-- **Rumble Support**: Forward vibration rumble effects to supported controllers (Steam Controllers) with adjustable intensity.
+### Tuning & diagnostics
+- **Stick calibration** — dead zone, center offset, Y inversion, 2-D visualizer.
+- **Button remapping** — face/shoulder/system buttons to Xbox targets, keyboard keys, or
+  system actions (screenshot).
+- **Rumble** — adjustable intensity, forwarded to the physical pad.
+- **Live Indicators** — 2-D stick pads, raw/normalized readouts, trigger/button rows and a
+  per-frame session log (pause / mark / copy / stream to logcat).
+- **Guided capture** — an 8-direction scripted sweep (3 s each) that dumps per-axis
+  min/max/final values to a copyable list — invaluable when a game misbehaves on a new pad.
 
 ---
 
 ## Requirements
 
-- **Android 8.0+** (API 26) — Phone, Tablet, or Android TV.
-- **[Shizuku](https://shizuku.rikka.app/)** installed and running (via Wireless ADB or one-time PC ADB connection).
-- Any paired **Bluetooth Controller** or **Steam Controller** (2026 Models Only) (USB OTG / BLE).
+- **Android 8.0+** (API 26) — phone, tablet, or Android TV
+- **[Shizuku](https://shizuku.rikka.app/)** running (Wireless ADB or one-time PC ADB)
+- A compatible controller:
+  - wired **PowerA / Xbox** GIP pad over USB OTG, **or**
+  - any paired **Bluetooth** gamepad, **or**
+  - a Valve **Steam Controller** (USB OTG / Puck / BT LE)
 
 ---
 
 ## Setup & Quick Start
 
-1. Install and start [Shizuku](https://shizuku.rikka.app/).
-2. Pair your Bluetooth gamepad in Android System Settings.
-3. Open this app and grant Shizuku and Notification permissions when prompted.
-4. Select **Bluetooth** on the Home tab, pick your controller (or **Any Connected Bluetooth Controller**), and choose your emulated controller profile (e.g. **Xbox 360**).
-5. Tap **Start Service**. The physical controller inputs will be grabbed exclusively and translated into your virtual Xbox 360 gamepad.
-6. Launch your game and enjoy native controller gameplay!
+1. Install and start **Shizuku** (Wireless ADB is enough).
+2. **USB:** plug in your PowerA pad, grant the USB-access prompt, pick the **USB**
+   transport and (optionally) the emulated profile, tap **Start Service**.
+   **Bluetooth:** pair the pad in Android Settings, pick it (or *Any Connected Bluetooth
+   Controller*) under the **Bluetooth** transport, tap **Start Service**.
+3. Grant Shizuku and notification permissions when prompted.
+4. Launch your game. GhostPad's "Xbox Wireless Controller" is already registered — with
+   hardware button prompts and full L/R stick aiming.
+
+### Verify it registered
+
+```bash
+adb shell dumpsys input | grep -A 12 "Xbox Wireless Controller"
+```
+
+Expect:
+
+```
+Identifier: bus=0x0005, vendor=0x045e, product=0x02fd, version=0x0903
+KeyLayoutFile: /system/usr/keylayout/Vendor_045e_Product_02fd.kl
+Classes: KEYBOARD | GAMEPAD | JOYSTICK | VIBRATOR | EXTERNAL
+```
 
 ---
 
-## Roadmap & TODO
+## Building
 
-- [x] **Bluetooth Detection**: Make Bluetooth peripherals discoverable and selectable in-app.
-- [x] **Generic HID Controller Support**: Route generic HID controllers to a system-wide virtual Xbox 360 gamepad.
-- [ ] **Advanced In-App Button & Axis Remapping**: Add an interactive manual mapping UI for controllers with non-standard physical button layouts or non-standard stick axis assignments.
-- [ ] **Bluetooth Device Filtering**: Filter the paired Bluetooth device list to display only gamepad/controller class peripherals.
-- [ ] **Gyro Aiming**: Route raw gyroscope data to DualShock 4 / DualSense motion controls for supported games.
+```bash
+git clone https://github.com/Foxnet-Lab/GhostPad.git
+cd GhostPad
+
+# Requires JDK 17, Android SDK with platform 35 + NDK (CMake builds the JNI layer)
+./gradlew assembleDebug
+# Output: app/build/outputs/apk/debug/app-debug.apk
+```
+
+Key build facts:
+- `compileSdk 35`, `minSdk 26`, `targetSdk 35`, Java/Kotlin 17.
+- The native layer (`app/src/main/cpp/uinput_jni.cpp`) is compiled with CMake and linked
+  at **16 KB page alignment** for Android 15+ devices.
+- Shizuku binds `UInputService` as an untrusted *user service* — the app itself needs no
+  privileged permissions.
+- The debug build installs as `com.virtualcontroller.android.debug` alongside a release
+  install; the package id is stable because Shizuku/USB permission grants are keyed to it.
+
+### Debugging a new controller
+
+1. Open **Settings → Live position indicators**.
+2. Wiggle each control and watch the pads/values; enable **Log to logcat** if needed.
+3. Run **Guided capture** for a normalized baseline, then **Copy results**.
+4. Pull the frame log: `adb logcat -s ControllerLive uinput_jni PowerAReportReader`
+
+---
+
+## Roadmap
+
+- [x] Bluetooth + generic-HID routing to a virtual Xbox pad
+- [x] Wired PowerA / Xbox GIP support (`/dev/uhid`, bus=5, 0x045E:0x02FD)
+- [x] Live indicators + guided capture diagnostics
+- [x] Game-detection fix: `AXIS_RX`/`AXIS_RY` for the right stick
+- [ ] In-app axis *and* button remapping for non-standard pads
+- [ ] Bluetooth paired-device filtering (gamepad-class only)
+- [ ] Gyro aiming to DualShock 4 / DualSense motion controls
 
 ---
 
 ## Credits
 
-- **[Shizuku](https://github.com/RikkaApps/Shizuku)** by RikkaApps — Provides rootless access to `/dev/uinput` via the `shell` UID.
-- **[SonicDX12/SteamController-Android](https://github.com/SonicDX12/SteamController-Android)** — The original repository from which this project was forked. Credit to SonicDX12 and contributors for developing the foundational Steam Controller driver, uinput service pipeline, and application architecture.
-- **Development & Testing**: Android Studio using Gemini 3.6 Flash for configuration and controller mappings (JNI/Evdev architecture).
-- **SteamlessController** by ddeverill & Linux `hid-steam` driver — Reference material for Valve Steam Controller HID report parsing.
+GhostPad stands on the shoulders of previous projects and open-source research — thank you
+to every maintainer below.
+
+### Upstream & forks
+- **[misakidebugged/Virtual-Xbox-Controller-Android](https://github.com/misakidebugged/Virtual-Xbox-Controller-Android)** — the direct upstream this fork grew from; its
+  maintainers built the original generic-Bluetooth-to-virtual-Xbox routing and app UI.
+- **[SonicDX12/SteamController-Android](https://github.com/SonicDX12/SteamController-Android)** — the original Steam Controller project GhostPad (previously this fork chain)
+  was forked from; foundational Steam Controller driver, mapping pipeline and uinput
+  architecture from SonicDX12 and contributors.
+
+### Protocol & research
+- **[lukas-schier/android-virtual-xbox-controller](https://github.com/lukas-schier/android-virtual-xbox-controller)** — reference for the Xbox Wireless HID report
+  descriptor and `/dev/uhid` initialisation approach.
+- **[ddeverill/SteamlessController](https://github.com/ddeverill/SteamlessController)** &
+  the Linux `hid-steam` driver — Steam Controller HID report parsing reference.
+- Microsoft’s **MS-GIPUSB** specification and the Linux `xpad`/`xone` drivers — the basis
+  for PowerA wired GIP handling.
+
+### Tooling
+- **[Shizuku](https://github.com/RikkaApps/Shizuku)** by RikkaApps — rootless access to
+  `/dev/uhid` and `/dev/uinput` via the `shell` UID. The keystone of this app.
+- Android Studio + AI-assisted development (JNI/evdev architecture) for earlier iterations.
 
 ---
 
 ## License
 
-MIT — See [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE).
