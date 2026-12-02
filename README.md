@@ -29,7 +29,7 @@ console controller instead of a virtual `uinput` pad.
 
 - **Rootless:** uses [Shizuku](https://shizuku.rikka.app/) for shell-UID access — no root, custom ROM, or second controller required.
 - **Supported inputs:** wired PowerA / Xbox GIP controllers, generic Bluetooth HID pads, and Valve Steam Controllers.
-- **Current release:** `v3.1` (versionCode `4`), signed with the XNet key and 16 KB aligned.
+- **Current release:** `v3.2` (versionCode `5`), signed with the XNet key and 16 KB aligned.
 - **Source & releases:** [Foxnet-Lab/GhostPad](https://github.com/Foxnet-Lab/GhostPad) · [Releases](https://github.com/Foxnet-Lab/GhostPad/releases)
 - **License:** MIT — see [LICENSE](LICENSE).
 
