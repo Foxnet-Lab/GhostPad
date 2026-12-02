@@ -60,6 +60,7 @@ object Prefs {
     private const val KEY_LAST_UPDATE_CHECK = "last_update_check_at"
     private const val KEY_SKIPPED_UPDATE_VERSION = "skipped_update_version"
     private const val KEY_SAVED_SHOW_IME_HARD_KB = "saved_show_ime_with_hard_keyboard"
+    private const val KEY_LIVE_LOGCAT = "live_indicators_logcat"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -101,6 +102,14 @@ object Prefs {
 
     fun setAutoLaunch(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_LAUNCH, enabled).apply()
+    }
+
+    /** Live Indicators screen: stream every frame to logcat (tag "ControllerLive"). */
+    fun getLiveLogcat(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_LIVE_LOGCAT, false)
+
+    fun setLiveLogcat(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_LIVE_LOGCAT, enabled).apply()
     }
 
     fun getThemeMode(context: Context): ThemeMode =

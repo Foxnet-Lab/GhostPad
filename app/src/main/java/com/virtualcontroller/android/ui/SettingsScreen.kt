@@ -65,6 +65,10 @@ fun SettingsScreen(
             subtitle = stringResource(R.string.main_action_mapping_desc), icon = painterResource(R.drawable.ic_mapping),
         )
         SettingsItem(
+            "Live position indicators", onClick = { onOpen(SubScreen.LIVE_INDICATORS) },
+            subtitle = "Real-time stick pads, values and a frame log for debugging inputs", icon = painterResource(R.drawable.ic_gamepad),
+        )
+        SettingsItem(
             stringResource(R.string.btn_debug), onClick = { onOpen(SubScreen.DEBUG) },
             subtitle = stringResource(R.string.main_action_debug_desc), icon = painterResource(R.drawable.ic_debug),
         )

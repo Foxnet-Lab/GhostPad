@@ -1,10 +1,14 @@
-# Generic Bluetooth Controller to Virtual Xbox 360 Controller
+# GhostPad — your controller, seen as an official Xbox Wireless Controller
 
 ![Android Min SDK](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)
 ![Shizuku Required](https://img.shields.io/badge/Shizuku-Required-FF6F00?style=for-the-badge)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)
 
-An Android application that turns generic HID Bluetooth gamepads (and Valve Steam Controllers) into a system-wide recognized official Xbox 360 controller using elevated rootless permissions via [Shizuku](https://shizuku.rikka.app/). 
+GhostPad turns any gamepad — wired PowerA/Xbox Series X|S GIP controllers, generic Bluetooth
+HID gamepads, and Valve Steam Controllers — into a system-wide **Xbox Wireless Controller**
+(`BUS_BLUETOOTH`, `0x045E:0x02FD`) using elevated rootless permissions via
+[Shizuku](https://shizuku.rikka.app/). Games that refuse bus-virtual `uinput` pads (e.g. Call
+of Duty: Mobile) accept it natively over `/dev/uhid`. 
 
 This project is a specialized fork of [SonicDX12/SteamController-Android](https://github.com/SonicDX12/SteamController-Android), expanded to support generic Bluetooth HID controllers as its primary focus.
 

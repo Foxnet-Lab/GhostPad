@@ -1,10 +1,12 @@
-// Virtual Xbox 360 gamepad via Linux uinput.
-// Must run with a UID that has SELinux permission to open /dev/uinput
+// Virtual Xbox Wireless Controller via Linux /dev/uhid (BUS_BLUETOOTH, 0x045E:0x02FD).
+// Sidecar mouse/keyboard remain on /dev/uinput (non-fatal if unavailable).
+// Must run with a UID that has SELinux permission to open /dev/uhid
 // (typically shell via Shizuku, or root). Plain app UID will be denied.
 
 #include <jni.h>
 #include <android/log.h>
 #include <linux/uinput.h>
+#include <linux/uhid.h>
 #include <linux/input.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -14,6 +16,7 @@
 #include <time.h>
 #include <dirent.h>
 #include <atomic>
+#include <mutex>
 #include <thread>
 #include <vector>
 #include <string>
@@ -24,7 +27,197 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-// Gamepad profiles — VID/PID/name selected at create time
+// Official Microsoft Xbox Wireless Controller (Model 1708, 0x045E:0x02FD, fw 0x0903)
+// Bluetooth HID Report Descriptor — verified against Linux hid-input and Android's
+// /system/usr/keylayout/Vendor_045e_Product_02fd.kl:
+//   Input Report ID 0x01 (21 bytes total):
+//     [0]     Report ID (0x01)
+//     [1..2]  Left Stick X  (ABS_X,  uint16 LE, 0..65535, center 32768; + = right)
+//     [3..4]  Left Stick Y  (ABS_Y,  uint16 LE, 0..65535, center 32768; - = up, + = down)
+//     [5..6]  Right Stick X (ABS_Z,  uint16 LE, 0..65535, center 32768)
+//     [7..8]  Right Stick Y (ABS_RZ, uint16 LE, 0..65535, center 32768)
+//     [9..10] Right Stick X duplicated (ABS_RX usage Rx 0x33, same data as [5..6])
+//     [11..12]Right Stick Y duplicated (ABS_RY usage Ry 0x34, same data as [7..8])
+//     [13..14]Left Trigger  (ABS_BRAKE, 10-bit uint16 LE, 0..1023)
+//     [15..16]Right Trigger (ABS_GAS,   10-bit uint16 LE, 0..1023)
+//     [17]    D-Pad Hat Switch (ABS_HAT0X/Y, 4-bit 1..8 clockwise from N, 0=neutral)
+//     [18..19]Buttons 1..15 (A=0, B=1, X=3, Y=4, LB=6, RB=7, Start=11, Mode=12, LS=13, RS=14)
+//     [20]    Consumer AC Back (bit 0 = View/Select -> KEY_BACK 158 -> BUTTON_SELECT)
+//   Output Report ID 0x03 (9 bytes total): Rumble actuator feedback
+//
+//   Axes are unsigned 0..65535 centered at 32768 for the sticks (the 12.5% flat the
+//   02fd.kl applies then matches real hardware; signed axes double it to 25% and make
+//   the sticks feel dead/erratic). The extra Rx/Ry (0x33/0x34) usages duplicate the
+//   right stick so Android also peers ABS_RX/ABS_RY — games (e.g. Call of Duty: Mobile)
+//   probe for a right stick via AXIS_RX/AXIS_RY; without them they fall back to an
+//   absolute camera-position mapping (the stick "snaps back to center" on release).
+static const uint8_t XBOX_WIRELESS_HID_DESCRIPTOR[] = {
+    0x05, 0x01,        // Usage Page (Generic Desktop Ctrls)
+    0x09, 0x05,        // Usage (Game Pad)
+    0xA1, 0x01,        // Collection (Application)
+    0x85, 0x01,        //   Report ID (1)
+
+    // Left Stick: X (0x30), Y (0x31) — 16-bit unsigned 0..65535
+    0x09, 0x01,        //   Usage (Pointer)
+    0xA1, 0x00,        //   Collection (Physical)
+    0x09, 0x30,        //     Usage (X)
+    0x09, 0x31,        //     Usage (Y)
+    0x15, 0x00,        //     Logical Minimum (0)
+    0x27, 0xFF, 0xFF, 0x00, 0x00, // Logical Maximum (65535)
+    0x95, 0x02,        //     Report Count (2)
+    0x75, 0x10,        //     Report Size (16)
+    0x81, 0x02,        //     Input (Data,Var,Abs)
+    0xC0,              //   End Collection
+
+    // Right Stick: Z (0x32), Rz (0x35) + Rx (0x33), Ry (0x34) duplicates —
+    // 16-bit unsigned 0..65535. Rx/Ry carry the same data as Z/Rz.
+    0x09, 0x01,        //   Usage (Pointer)
+    0xA1, 0x00,        //   Collection (Physical)
+    0x09, 0x32,        //     Usage (Z)      -> ABS_Z      (right stick X)
+    0x09, 0x35,        //     Usage (Rz)     -> ABS_RZ     (right stick Y)
+    0x09, 0x33,        //     Usage (Rx)     -> ABS_RX     (right stick X, duplicate)
+    0x09, 0x34,        //     Usage (Ry)     -> ABS_RY     (right stick Y, duplicate)
+    0x15, 0x00,        //     Logical Minimum (0)
+    0x27, 0xFF, 0xFF, 0x00, 0x00, // Logical Maximum (65535)
+    0x95, 0x04,        //     Report Count (4)
+    0x75, 0x10,        //     Report Size (16)
+    0x81, 0x02,        //     Input (Data,Var,Abs)
+    0xC0,              //   End Collection
+
+    // Left Trigger: Sim Ctrls -> Brake (ABS_BRAKE -> LTRIGGER), 10-bit 0..1023 + 6-bit pad
+    0x05, 0x02,        //   Usage Page (Sim Ctrls)
+    0x09, 0xC5,        //   Usage (Brake)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x26, 0xFF, 0x03,  //   Logical Maximum (1023)
+    0x95, 0x01,        //   Report Count (1)
+    0x75, 0x0A,        //   Report Size (10)
+    0x81, 0x02,        //   Input (Data,Var,Abs)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x00,        //   Logical Maximum (0)
+    0x75, 0x06,        //   Report Size (6)
+    0x95, 0x01,        //   Report Count (1)
+    0x81, 0x03,        //   Input (Const,Var,Abs)
+
+    // Right Trigger: Sim Ctrls -> Accelerator (ABS_GAS -> RTRIGGER), 10-bit 0..1023 + 6-bit pad
+    0x05, 0x02,        //   Usage Page (Sim Ctrls)
+    0x09, 0xC4,        //   Usage (Accelerator)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x26, 0xFF, 0x03,  //   Logical Maximum (1023)
+    0x95, 0x01,        //   Report Count (1)
+    0x75, 0x0A,        //   Report Size (10)
+    0x81, 0x02,        //   Input (Data,Var,Abs)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x00,        //   Logical Maximum (0)
+    0x75, 0x06,        //   Report Size (6)
+    0x95, 0x01,        //   Report Count (1)
+    0x81, 0x03,        //   Input (Const,Var,Abs)
+
+    // D-Pad Hat Switch (1..8 clockwise from North, 0 = neutral/null) + 4-bit pad
+    0x05, 0x01,        //   Usage Page (Generic Desktop Ctrls)
+    0x09, 0x39,        //   Usage (Hat switch)
+    0x15, 0x01,        //   Logical Minimum (1)
+    0x25, 0x08,        //   Logical Maximum (8)
+    0x35, 0x00,        //   Physical Minimum (0)
+    0x46, 0x3B, 0x01,  //   Physical Maximum (315)
+    0x66, 0x14, 0x00,  //   Unit (English Rotation)
+    0x75, 0x04,        //   Report Size (4)
+    0x95, 0x01,        //   Report Count (1)
+    0x81, 0x42,        //   Input (Data,Var,Abs,Null)
+    0x75, 0x04,        //   Report Size (4)
+    0x95, 0x01,        //   Report Count (1)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x00,        //   Logical Maximum (0)
+    0x35, 0x00,        //   Physical Minimum (0)
+    0x45, 0x00,        //   Physical Maximum (0)
+    0x65, 0x00,        //   Unit (None)
+    0x81, 0x03,        //   Input (Const,Var,Abs)
+
+    // Buttons 1..15 (15 bits + 1-bit pad)
+    0x05, 0x09,        //   Usage Page (Button)
+    0x19, 0x01,        //   Usage Minimum (0x01)
+    0x29, 0x0F,        //   Usage Maximum (0x0F)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x01,        //   Logical Maximum (1)
+    0x75, 0x01,        //   Report Size (1)
+    0x95, 0x0F,        //   Report Count (15)
+    0x81, 0x02,        //   Input (Data,Var,Abs)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x00,        //   Logical Maximum (0)
+    0x75, 0x01,        //   Report Size (1)
+    0x95, 0x01,        //   Report Count (1)
+    0x81, 0x03,        //   Input (Const,Var,Abs)
+
+    // Consumer Page: AC Back (KEY_BACK 158 -> BUTTON_SELECT / View) + 7-bit pad
+    0x05, 0x0C,        //   Usage Page (Consumer)
+    0x0A, 0x24, 0x02,  //   Usage (AC Back)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x01,        //   Logical Maximum (1)
+    0x95, 0x01,        //   Report Count (1)
+    0x75, 0x01,        //   Report Size (1)
+    0x81, 0x02,        //   Input (Data,Var,Abs)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x00,        //   Logical Maximum (0)
+    0x75, 0x07,        //   Report Size (7)
+    0x95, 0x01,        //   Report Count (1)
+    0x81, 0x03,        //   Input (Const,Var,Abs)
+
+    // Output Report ID 3: Rumble / Force Feedback (8 bytes payload)
+    0x05, 0x0F,        //   Usage Page (PID Page)
+    0x09, 0x21,        //   Usage (Set Effect Report)
+    0x85, 0x03,        //   Report ID (3)
+    0xA1, 0x02,        //   Collection (Logical)
+    0x09, 0x97,        //     Usage (DC Enable Actuators)
+    0x15, 0x00,        //     Logical Minimum (0)
+    0x25, 0x01,        //     Logical Maximum (1)
+    0x75, 0x04,        //     Report Size (4)
+    0x95, 0x01,        //     Report Count (1)
+    0x91, 0x02,        //     Output (Data,Var,Abs)
+    0x15, 0x00,        //     Logical Minimum (0)
+    0x25, 0x00,        //     Logical Maximum (0)
+    0x75, 0x04,        //     Report Size (4)
+    0x95, 0x01,        //     Report Count (1)
+    0x91, 0x03,        //     Output (Const,Var,Abs)
+    0x09, 0x70,        //     Usage (Magnitude)
+    0x15, 0x00,        //     Logical Minimum (0)
+    0x25, 0x64,        //     Logical Maximum (100)
+    0x75, 0x08,        //     Report Size (8)
+    0x95, 0x04,        //     Report Count (4)
+    0x91, 0x02,        //     Output (Data,Var,Abs)
+    0x09, 0x50,        //     Usage (Duration)
+    0x66, 0x01, 0x10,  //     Unit (SI Linear, Seconds)
+    0x55, 0x0E,        //     Unit Exponent (-2)
+    0x15, 0x00,        //     Logical Minimum (0)
+    0x26, 0xFF, 0x00,  //     Logical Maximum (255)
+    0x75, 0x08,        //     Report Size (8)
+    0x95, 0x01,        //     Report Count (1)
+    0x91, 0x02,        //     Output (Data,Var,Abs)
+    0x09, 0xA7,        //     Usage (Start Delay)
+    0x15, 0x00,        //     Logical Minimum (0)
+    0x26, 0xFF, 0x00,  //     Logical Maximum (255)
+    0x75, 0x08,        //     Report Size (8)
+    0x95, 0x01,        //     Report Count (1)
+    0x91, 0x02,        //     Output (Data,Var,Abs)
+    0x65, 0x00,        //     Unit (None)
+    0x55, 0x00,        //     Unit Exponent (0)
+    0x09, 0x7C,        //     Usage (Loop Count)
+    0x15, 0x00,        //     Logical Minimum (0)
+    0x26, 0xFF, 0x00,  //     Logical Maximum (255)
+    0x75, 0x08,        //     Report Size (8)
+    0x95, 0x01,        //     Report Count (1)
+    0x91, 0x02,        //     Output (Data,Var,Abs)
+    0xC0,              //   End Collection
+    0xC0               // End Collection
+};
+
+static constexpr uint16_t XBOX_UHID_BUS     = BUS_BLUETOOTH; // 0x05
+static constexpr uint16_t XBOX_UHID_VENDOR  = 0x045E;        // Microsoft
+static constexpr uint16_t XBOX_UHID_PRODUCT = 0x02FD;        // Xbox Wireless Controller (BT)
+static constexpr uint32_t XBOX_UHID_VERSION = 0x0903;
+static constexpr const char* XBOX_UHID_NAME = "Xbox Wireless Controller";
+static constexpr uint16_t POWERA_VENDOR_ID  = 0x20D6;
+
+// Gamepad profiles — all gamepad profiles now create a /dev/uhid Xbox Wireless Controller
+// (BUS_BLUETOOTH, 0x045E:0x02FD) for native game compatibility (e.g. Call of Duty: Mobile).
 struct gamepad_profile {
     int id;
     uint16_t vid;
@@ -34,11 +227,11 @@ struct gamepad_profile {
 };
 
 static const gamepad_profile PROFILES[] = {
-    { 0, 0x045E, 0x028E, "Microsoft X-Box 360 pad",                                           false }, // XBOX_360
-    { 1, 0x045E, 0x02EA, "Microsoft Xbox One Controller",                                     false }, // XBOX_ONE
-    { 2, 0x054C, 0x05C4, "Sony Interactive Entertainment Wireless Controller",                false }, // DS4
-    { 3, 0x054C, 0x0CE6, "Sony Interactive Entertainment DualSense Wireless Controller",      false }, // DualSense
-    { 4, 0x046D, 0xC077, "Steam Controller Desktop",                                          true  }, // MOUSE
+    { 0, XBOX_UHID_VENDOR, XBOX_UHID_PRODUCT, XBOX_UHID_NAME,          false }, // XBOX_360 -> UHID Xbox Wireless
+    { 1, XBOX_UHID_VENDOR, XBOX_UHID_PRODUCT, XBOX_UHID_NAME,          false }, // XBOX_ONE -> UHID Xbox Wireless
+    { 2, 0x054C,           0x05C4,            XBOX_UHID_NAME,          false }, // DS4      -> UHID Xbox Wireless
+    { 3, 0x054C,           0x0CE6,            XBOX_UHID_NAME,          false }, // DualSense-> UHID Xbox Wireless
+    { 4, 0x046D,           0xC077,            "Steam Controller Desktop", true }, // MOUSE
 };
 
 // Keyboard keys exposed in mouse mode. Order MUST match MouseKeyBit in MouseTarget.kt.
@@ -78,9 +271,13 @@ static const gamepad_profile* find_profile(int id) {
 // A single device declaring EV_REL+EV_KEY together gets classified SOURCE_MOUSE
 // by Android, which makes IMEs ignore its key events — splitting into separate
 // fds mirrors how a real composite USB keyboard+mouse combo looks.
-static int g_fd_gamepad = -1;
+static int g_fd_gamepad = -1; // /dev/uhid fd for the virtual Xbox Wireless Controller
 static int g_fd_mouse   = -1;
 static int g_fd_kbd     = -1;
+
+static std::mutex g_uhid_write_mutex;
+static std::atomic<bool> g_uhid_running{false};
+static std::thread g_uhid_event_thread;
 
 // Cached "last frame" state for delta encoding in sendMouseFrame.
 // Reset on every destroy_devices() so a new device starts from a clean slate.
@@ -90,22 +287,6 @@ static int g_last_kbd_keys      = 0;
 static int set_bit_or_log(int fd, unsigned long req, int bit, const char* what) {
     if (ioctl(fd, req, bit) < 0) {
         LOGE("ioctl %s bit=%d failed: %s", what, bit, strerror(errno));
-        return -1;
-    }
-    return 0;
-}
-
-static int setup_abs(int fd, int code, int min, int max, int fuzz, int flat) {
-    if (ioctl(fd, UI_SET_ABSBIT, code) < 0) return -1;
-    struct uinput_abs_setup s;
-    memset(&s, 0, sizeof(s));
-    s.code = code;
-    s.absinfo.minimum = min;
-    s.absinfo.maximum = max;
-    s.absinfo.fuzz    = fuzz;
-    s.absinfo.flat    = flat;
-    if (ioctl(fd, UI_ABS_SETUP, &s) < 0) {
-        LOGE("UI_ABS_SETUP code=%d failed: %s", code, strerror(errno));
         return -1;
     }
     return 0;
@@ -124,30 +305,114 @@ static int write_event(int fd, uint16_t type, uint16_t code, int32_t value) {
     return 0;
 }
 
+static int uhid_write(int fd, const struct uhid_event* ev) {
+    std::lock_guard<std::mutex> lock(g_uhid_write_mutex);
+    ssize_t ret = write(fd, ev, sizeof(*ev));
+    if (ret < 0) {
+        LOGE("uhid write type=%u failed: %s", ev->type, strerror(errno));
+        return -1;
+    }
+    if (ret != (ssize_t)sizeof(*ev)) {
+        LOGE("uhid short write: %zd != %zu", ret, sizeof(*ev));
+        return -1;
+    }
+    return 0;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_virtualcontroller_android_uinput_UInputNative_canOpen(JNIEnv*, jclass) {
-    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    int fd = open("/dev/uhid", O_RDWR | O_NONBLOCK);
     if (fd < 0) {
-        LOGI("canOpen: /dev/uinput open denied: %s", strerror(errno));
+        LOGI("canOpen: /dev/uhid open denied: %s", strerror(errno));
         return JNI_FALSE;
     }
     close(fd);
     return JNI_TRUE;
 }
 
-// Slot for one stored FF effect — we only track FF_RUMBLE for now.
-struct ff_slot {
-    int id;
-    uint16_t strong;  // left motor magnitude
-    uint16_t weak;    // right motor magnitude
-};
-static constexpr int MAX_FF_EFFECTS = 4;
-static ff_slot g_ff_effects[MAX_FF_EFFECTS] = {};
+// Latest rumble command pulled by Kotlin via pollFFEvent().
+// strong/weak are 0..65535. -1 means "no pending event".
+static std::atomic<int32_t> g_pending_strong{-1};
+static std::atomic<int32_t> g_pending_weak{-1};
 
-// Latest play command pulled by Kotlin via pollFFEvent().
-// strong/weak are 0..65535. -1 magnitudes mean "no pending event".
-static int32_t g_pending_strong = -1;
-static int32_t g_pending_weak   = -1;
+static void uhid_event_loop(int fd) {
+    LOGI("uhid event loop started (fd=%d)", fd);
+    while (g_uhid_running.load()) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+
+        int res = poll(&pfd, 1, 50);
+        if (res <= 0) continue;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            LOGE("uhid poll error/hup revents=0x%x", pfd.revents);
+            break;
+        }
+        if (!(pfd.revents & POLLIN)) continue;
+
+        struct uhid_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ssize_t rd = read(fd, &ev, sizeof(ev));
+        if (rd <= 0) {
+            if (rd < 0 && (errno == EAGAIN || errno == EINTR)) continue;
+            break;
+        }
+
+        switch (ev.type) {
+            case UHID_START:
+                LOGI("UHID_START (dev_flags=0x%llx)", (unsigned long long)ev.u.start.dev_flags);
+                break;
+            case UHID_STOP:
+                LOGI("UHID_STOP");
+                break;
+            case UHID_OPEN:
+                LOGI("UHID_OPEN");
+                break;
+            case UHID_CLOSE:
+                LOGI("UHID_CLOSE");
+                break;
+            case UHID_OUTPUT: {
+                const uint8_t* data = ev.u.output.data;
+                const uint16_t size = ev.u.output.size;
+                // Xbox Wireless rumble output report (Report ID 0x03):
+                // [0]=0x03, [1]=actuators mask (bit1=left/strong, bit0=right/weak),
+                // [2]=left trigger, [3]=right trigger, [4]=strong (0..100), [5]=weak (0..100)
+                if (size >= 6 && data[0] == 0x03) {
+                    const uint8_t enable = data[1];
+                    const int32_t strong = (enable & 0x02) ? ((int32_t)data[4] * 65535 / 100) : 0;
+                    const int32_t weak   = (enable & 0x01) ? ((int32_t)data[5] * 65535 / 100) : 0;
+                    g_pending_strong.store(std::clamp(strong, 0, 65535));
+                    g_pending_weak.store(std::clamp(weak, 0, 65535));
+                }
+                break;
+            }
+            case UHID_GET_REPORT: {
+                struct uhid_event reply;
+                memset(&reply, 0, sizeof(reply));
+                reply.type = UHID_GET_REPORT_REPLY;
+                reply.u.get_report_reply.id = ev.u.get_report.id;
+                reply.u.get_report_reply.err = 0;
+                reply.u.get_report_reply.size = 1;
+                reply.u.get_report_reply.data[0] = ev.u.get_report.rnum;
+                uhid_write(fd, &reply);
+                break;
+            }
+            case UHID_SET_REPORT: {
+                struct uhid_event reply;
+                memset(&reply, 0, sizeof(reply));
+                reply.type = UHID_SET_REPORT_REPLY;
+                reply.u.set_report_reply.id = ev.u.set_report.id;
+                reply.u.set_report_reply.err = 0;
+                uhid_write(fd, &reply);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    LOGI("uhid event loop stopped");
+}
 
 // Helper: finalise a uinput device with the given identity strings and create it.
 static int finalize_device(int fd, uint16_t vid, uint16_t pid, const char* name, uint32_t ff_effects_max) {
@@ -242,8 +507,15 @@ fail:
 
 static void destroy_devices() {
     bool destroyed = false;
+    g_uhid_running.store(false);
+    if (g_uhid_event_thread.joinable()) {
+        g_uhid_event_thread.join();
+    }
     if (g_fd_gamepad >= 0) {
-        ioctl(g_fd_gamepad, UI_DEV_DESTROY);
+        struct uhid_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = UHID_DESTROY;
+        uhid_write(g_fd_gamepad, &ev);
         close(g_fd_gamepad);
         g_fd_gamepad = -1;
         destroyed = true;
@@ -263,11 +535,9 @@ static void destroy_devices() {
     // Any cached delta-state belonged to the destroyed device — reset.
     g_last_mouse_buttons = 0;
     g_last_kbd_keys = 0;
+    g_pending_strong.store(-1);
+    g_pending_weak.store(-1);
     if (destroyed) {
-        // Give the kernel + InputReader a moment to fully release the input
-        // device records. Without this, rapid profile switching can hit transient
-        // failures (UI_DEV_CREATE returns success but Android never sees the new
-        // device, leaving the UI thinking it's healthy while no events flow).
         struct timespec ts = { 0, 80 * 1000 * 1000 };  // 80ms
         nanosleep(&ts, nullptr);
     }
@@ -276,8 +546,7 @@ static void destroy_devices() {
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_virtualcontroller_android_uinput_UInputNative_createDevice(JNIEnv*, jclass, jint profileId) {
     const gamepad_profile* prof = find_profile(profileId);
-    LOGI("createDevice: profile=%d (VID=0x%04X PID=0x%04X name=\"%s\")",
-         prof->id, prof->vid, prof->pid, prof->name);
+    LOGI("createDevice: profile=%d (mouse_mode=%d)", prof->id, prof->mouse_mode ? 1 : 0);
 
     destroy_devices();
 
@@ -297,68 +566,81 @@ Java_com_virtualcontroller_android_uinput_UInputNative_createDevice(JNIEnv*, jcl
         return JNI_TRUE;
     }
 
-    // Gamepad path — gamepad device + sidecar mouse + sidecar keyboard.
-    // The sidecar pair lets the right trackpad drive a cursor and lets back-paddle
-    // mappings hit keyboard keys, while games still see a proper gamepad.
-    int fd = open("/dev/uinput", O_RDWR | O_NONBLOCK);
+    // Gamepad path — /dev/uhid virtual Xbox Wireless Controller (BUS_BLUETOOTH, 0x045E:0x02FD).
+    int fd = open("/dev/uhid", O_RDWR | O_NONBLOCK);
     if (fd < 0) {
-        LOGE("open /dev/uinput failed: %s", strerror(errno));
+        LOGE("open /dev/uhid failed: %s", strerror(errno));
         return JNI_FALSE;
     }
 
-    if (set_bit_or_log(fd, UI_SET_EVBIT, EV_KEY, "EV_KEY") < 0) goto fail;
-    if (set_bit_or_log(fd, UI_SET_EVBIT, EV_ABS, "EV_ABS") < 0) goto fail;
-    if (set_bit_or_log(fd, UI_SET_EVBIT, EV_SYN, "EV_SYN") < 0) goto fail;
-    if (set_bit_or_log(fd, UI_SET_EVBIT, EV_FF,  "EV_FF")  < 0) goto fail;
+    struct uhid_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = UHID_CREATE2;
+    strncpy(reinterpret_cast<char*>(ev.u.create2.name), XBOX_UHID_NAME, sizeof(ev.u.create2.name) - 1);
+    ev.u.create2.bus     = XBOX_UHID_BUS;     // BUS_BLUETOOTH (0x05)
+    ev.u.create2.vendor  = XBOX_UHID_VENDOR;  // 0x045E (Microsoft)
+    ev.u.create2.product = XBOX_UHID_PRODUCT; // 0x02FD (Xbox Wireless Controller)
+    ev.u.create2.version = XBOX_UHID_VERSION; // 0x0903
+    ev.u.create2.country = 0;
+    ev.u.create2.rd_size = sizeof(XBOX_WIRELESS_HID_DESCRIPTOR);
+    memcpy(ev.u.create2.rd_data, XBOX_WIRELESS_HID_DESCRIPTOR, sizeof(XBOX_WIRELESS_HID_DESCRIPTOR));
 
-    if (set_bit_or_log(fd, UI_SET_FFBIT, FF_RUMBLE,   "FF_RUMBLE")   < 0) goto fail;
-    if (set_bit_or_log(fd, UI_SET_FFBIT, FF_PERIODIC, "FF_PERIODIC") < 0) goto fail;
-
-    {
-        const int btns[] = {
-            BTN_A, BTN_B, BTN_X, BTN_Y,
-            BTN_TL, BTN_TR,
-            BTN_SELECT, BTN_START, BTN_MODE,
-            BTN_THUMBL, BTN_THUMBR
-        };
-        for (int b : btns) {
-            if (set_bit_or_log(fd, UI_SET_KEYBIT, b, "KEY") < 0) goto fail;
-        }
+    if (uhid_write(fd, &ev) < 0) {
+        close(fd);
+        return JNI_FALSE;
     }
 
-    if (setup_abs(fd, ABS_X,        STICK_MIN, STICK_MAX, 16, 128) < 0) goto fail;
-    if (setup_abs(fd, ABS_Y,        STICK_MIN, STICK_MAX, 16, 128) < 0) goto fail;
-    if (setup_abs(fd, ABS_RX,       STICK_MIN, STICK_MAX, 16, 128) < 0) goto fail;
-    if (setup_abs(fd, ABS_RY,       STICK_MIN, STICK_MAX, 16, 128) < 0) goto fail;
-    if (setup_abs(fd, ABS_Z,        TRIG_MIN,  TRIG_MAX,   0,   0) < 0) goto fail;
-    if (setup_abs(fd, ABS_RZ,       TRIG_MIN,  TRIG_MAX,   0,   0) < 0) goto fail;
-    if (setup_abs(fd, ABS_HAT0X,    HAT_MIN,   HAT_MAX,    0,   0) < 0) goto fail;
-    if (setup_abs(fd, ABS_HAT0Y,    HAT_MIN,   HAT_MAX,    0,   0) < 0) goto fail;
-
-    if (finalize_device(fd, prof->vid, prof->pid, prof->name, MAX_FF_EFFECTS) < 0) goto fail;
-
-    memset(g_ff_effects, 0, sizeof(g_ff_effects));
-    g_pending_strong = -1;
-    g_pending_weak   = -1;
-
-    LOGI("Virtual gamepad created (profile=%d), fd=%d", prof->id, fd);
+    g_pending_strong.store(-1);
+    g_pending_weak.store(-1);
     g_fd_gamepad = fd;
+    g_uhid_running.store(true);
+    g_uhid_event_thread = std::thread(uhid_event_loop, fd);
+
+    LOGI("UHID Xbox Wireless Controller created (bus=0x%04X vid=0x%04X pid=0x%04X ver=0x%04X rd=%zu), fd=%d",
+         XBOX_UHID_BUS, XBOX_UHID_VENDOR, XBOX_UHID_PRODUCT, XBOX_UHID_VERSION,
+         sizeof(XBOX_WIRELESS_HID_DESCRIPTOR), fd);
 
     // Sidecar mouse + keyboard — non-fatal if either fails (gamepad still works).
-    g_fd_mouse = create_mouse_fd(prof->vid, (uint16_t)(prof->pid + 0x100));
+    g_fd_mouse = create_mouse_fd(XBOX_UHID_VENDOR, (uint16_t)(XBOX_UHID_PRODUCT + 0x100));
     if (g_fd_mouse < 0) {
-        LOGE("Sidecar mouse creation failed — trackpad-as-cursor will be unavailable");
+        LOGI("Sidecar mouse unavailable (non-fatal)");
     }
-    g_fd_kbd = create_keyboard_fd(prof->vid, (uint16_t)(prof->pid + 0x200), /*full_alpha=*/false);
+    g_fd_kbd = create_keyboard_fd(XBOX_UHID_VENDOR, (uint16_t)(XBOX_UHID_PRODUCT + 0x200), /*full_alpha=*/false);
     if (g_fd_kbd < 0) {
-        LOGE("Sidecar keyboard creation failed — key mappings on back paddles will be unavailable");
+        LOGI("Sidecar keyboard unavailable (non-fatal)");
     }
-    LOGI("Gamepad devices ready — gamepad=%d, mouse=%d, kbd=%d", g_fd_gamepad, g_fd_mouse, g_fd_kbd);
+    LOGI("Gamepad devices ready — uhid=%d, mouse=%d, kbd=%d", g_fd_gamepad, g_fd_mouse, g_fd_kbd);
     return JNI_TRUE;
+}
 
-fail:
-    close(fd);
-    return JNI_FALSE;
+// Sticks are declared unsigned 0..65535 centered at 32768 (matches the real Xbox One S
+// layout + keeps the 02fd.kl flat at its hardware-consistent 12.5%). The right stick is
+// emitted twice: as Z/Rz and duplicated as Rx/Ry, so AXIS_RX/AXIS_RY exist for games.
+static inline uint16_t stick_s16_to_u16(jint v) {
+    int32_t clamped = std::clamp((int32_t)v, -32768, 32767);
+    return static_cast<uint16_t>(clamped + 32768);
+}
+
+static inline uint16_t trigger_u8_to_u10(jint v) {
+    int32_t clamped = std::clamp((int32_t)v, 0, 255);
+    return static_cast<uint16_t>((clamped * 1023 + 127) / 255);
+}
+
+static inline uint8_t dpad_to_hat(jint dpadX, jint dpadY) {
+    // 0 = neutral, 1..8 clockwise starting at North (dpadY < 0 = Up, dpadY > 0 = Down)
+    if (dpadY < 0) {
+        if (dpadX > 0) return 2; // NE
+        if (dpadX < 0) return 8; // NW
+        return 1;                // N
+    }
+    if (dpadY > 0) {
+        if (dpadX > 0) return 4; // SE
+        if (dpadX < 0) return 6; // SW
+        return 5;                // S
+    }
+    if (dpadX > 0) return 3;     // E
+    if (dpadX < 0) return 7;     // W
+    return 0;                    // Neutral
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -370,110 +652,78 @@ Java_com_virtualcontroller_android_uinput_UInputNative_sendFrame(
         jint dpadX, jint dpadY) {
     if (g_fd_gamepad < 0) return;
 
-    // Bit-to-keycode pairs — order must match XboxDescriptor.kt bit positions.
-    // bit 0 = A, 1 = B, 2 = X, 3 = Y, 4 = LB, 5 = RB,
-    // 6 = SELECT, 7 = START, 8 = MODE, 9 = THUMBL, 10 = THUMBR
-    static const int bit_to_key[] = {
-        BTN_A, BTN_B, BTN_X, BTN_Y,
-        BTN_TL, BTN_TR,
-        BTN_SELECT, BTN_START, BTN_MODE,
-        BTN_THUMBL, BTN_THUMBR
-    };
-    const int n = sizeof(bit_to_key) / sizeof(bit_to_key[0]);
-    for (int i = 0; i < n; i++) {
-        int pressed = (buttons >> i) & 1;
-        write_event(g_fd_gamepad, EV_KEY, bit_to_key[i], pressed);
-    }
+    const uint16_t lx_u16 = stick_s16_to_u16(lx);
+    const uint16_t ly_u16 = stick_s16_to_u16(ly);
+    const uint16_t rx_u16 = stick_s16_to_u16(rx);
+    const uint16_t ry_u16 = stick_s16_to_u16(ry);
+    const uint16_t lt_u10 = trigger_u8_to_u10(lt);
+    const uint16_t rt_u10 = trigger_u8_to_u10(rt);
+    const uint8_t  hat    = dpad_to_hat(dpadX, dpadY);
 
-    write_event(g_fd_gamepad, EV_ABS, ABS_X,     lx);
-    write_event(g_fd_gamepad, EV_ABS, ABS_Y,     ly);
-    write_event(g_fd_gamepad, EV_ABS, ABS_RX,    rx);
-    write_event(g_fd_gamepad, EV_ABS, ABS_RY,    ry);
-    write_event(g_fd_gamepad, EV_ABS, ABS_Z,     lt);
-    write_event(g_fd_gamepad, EV_ABS, ABS_RZ,    rt);
-    write_event(g_fd_gamepad, EV_ABS, ABS_HAT0X, dpadX);
-    write_event(g_fd_gamepad, EV_ABS, ABS_HAT0Y, dpadY);
+    // Map XboxButtons bitmask (XboxDescriptor.kt) to 0x045E:0x02FD HID button bits:
+    //   XboxButtons: 0=A, 1=B, 2=X, 3=Y, 4=LB, 5=RB, 6=SELECT(View), 7=START(Menu), 8=MODE(Guide), 9=THUMBL, 10=THUMBR
+    //   HID 0x02FD:  bit0=A(304), bit1=B(305), bit3=X(307), bit4=Y(308),
+    //                bit6=LB(310), bit7=RB(311), bit11=START(315), bit12=MODE(316),
+    //                bit13=THUMBL(317), bit14=THUMBR(318); Consumer AC Back (byte 20 bit 0) = SELECT/View(158).
+    uint16_t hid_btns = 0;
+    if (buttons & (1 << 0))  hid_btns |= (1u << 0);  // A
+    if (buttons & (1 << 1))  hid_btns |= (1u << 1);  // B
+    if (buttons & (1 << 2))  hid_btns |= (1u << 3);  // X
+    if (buttons & (1 << 3))  hid_btns |= (1u << 4);  // Y
+    if (buttons & (1 << 4))  hid_btns |= (1u << 6);  // LB
+    if (buttons & (1 << 5))  hid_btns |= (1u << 7);  // RB
+    if (buttons & (1 << 7))  hid_btns |= (1u << 11); // Menu / Start
+    if (buttons & (1 << 8))  hid_btns |= (1u << 12); // Xbox Guide / Mode
+    if (buttons & (1 << 9))  hid_btns |= (1u << 13); // LS Click
+    if (buttons & (1 << 10)) hid_btns |= (1u << 14); // RS Click
+    const uint8_t ac_back = (buttons & (1 << 6)) ? 1 : 0; // View / Select
 
-    write_event(g_fd_gamepad, EV_SYN, SYN_REPORT, 0);
+    // New report layout (21 bytes): LX, LY, RX(Z), RY(Rz), RX(Rx), RY(Ry), LT10, RT10, hat, btns, ACBack
+    uint8_t report[21];
+    report[0]  = 0x01; // Report ID 1
+    report[1]  = (uint8_t)(lx_u16 & 0xFF);
+    report[2]  = (uint8_t)((lx_u16 >> 8) & 0xFF);
+    report[3]  = (uint8_t)(ly_u16 & 0xFF);
+    report[4]  = (uint8_t)((ly_u16 >> 8) & 0xFF);
+    report[5]  = (uint8_t)(rx_u16 & 0xFF);   // Z  (right stick X)
+    report[6]  = (uint8_t)((rx_u16 >> 8) & 0xFF);
+    report[7]  = (uint8_t)(ry_u16 & 0xFF);   // Rz (right stick Y)
+    report[8]  = (uint8_t)((ry_u16 >> 8) & 0xFF);
+    report[9]  = (uint8_t)(rx_u16 & 0xFF);   // Rx duplicate
+    report[10] = (uint8_t)((rx_u16 >> 8) & 0xFF);
+    report[11] = (uint8_t)(ry_u16 & 0xFF);   // Ry duplicate
+    report[12] = (uint8_t)((ry_u16 >> 8) & 0xFF);
+    report[13] = (uint8_t)(lt_u10 & 0xFF);
+    report[14] = (uint8_t)((lt_u10 >> 8) & 0x03);
+    report[15] = (uint8_t)(rt_u10 & 0xFF);
+    report[16] = (uint8_t)((rt_u10 >> 8) & 0x03);
+    report[17] = hat & 0x0F;
+    report[18] = (uint8_t)(hid_btns & 0xFF);
+    report[19] = (uint8_t)((hid_btns >> 8) & 0x7F);
+    report[20] = ac_back;
+
+    struct uhid_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = UHID_INPUT2;
+    ev.u.input2.size = sizeof(report);
+    memcpy(ev.u.input2.data, report, sizeof(report));
+    uhid_write(g_fd_gamepad, &ev);
 }
 
-// Drain any pending events from the uinput fd. We care about:
-//   - UI_FF_UPLOAD: a game uploads an effect. Read the ff_effect, store it by id.
-//   - UI_FF_ERASE:  effect removed by the game. Free the slot.
-//   - EV_FF code=effect_id value=N: play the effect N times (N=0 → stop).
-// Returns: jintArray of size 2 [strongMagnitude, weakMagnitude] (each 0..65535),
-//          or null if no rumble event is pending.
+// Returns latest rumble magnitudes [strong, weak] (0..65535) received from UHID_OUTPUT,
+// or null if no rumble event is pending.
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_virtualcontroller_android_uinput_UInputNative_pollFFEvent(JNIEnv* env, jclass) {
     if (g_fd_gamepad < 0) return nullptr;
 
-    struct input_event ev;
-    // Drain everything available — there may be multiple events in flight
-    while (read(g_fd_gamepad, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
-        if (ev.type == EV_UINPUT && ev.code == UI_FF_UPLOAD) {
-            struct uinput_ff_upload upload;
-            memset(&upload, 0, sizeof(upload));
-            upload.request_id = ev.value;
-            if (ioctl(g_fd_gamepad, UI_BEGIN_FF_UPLOAD, &upload) >= 0) {
-                if (upload.effect.type == FF_RUMBLE) {
-                    // Find/use slot matching effect.id (or first free)
-                    int slot = -1;
-                    for (int i = 0; i < MAX_FF_EFFECTS; i++) {
-                        if (g_ff_effects[i].id == upload.effect.id) { slot = i; break; }
-                    }
-                    if (slot < 0) {
-                        for (int i = 0; i < MAX_FF_EFFECTS; i++) {
-                            if (g_ff_effects[i].id == 0) { slot = i; break; }
-                        }
-                    }
-                    if (slot >= 0) {
-                        g_ff_effects[slot].id     = upload.effect.id;
-                        g_ff_effects[slot].strong = upload.effect.u.rumble.strong_magnitude;
-                        g_ff_effects[slot].weak   = upload.effect.u.rumble.weak_magnitude;
-                    }
-                }
-                upload.retval = 0;
-                ioctl(g_fd_gamepad, UI_END_FF_UPLOAD, &upload);
-            }
-        } else if (ev.type == EV_UINPUT && ev.code == UI_FF_ERASE) {
-            struct uinput_ff_erase erase;
-            memset(&erase, 0, sizeof(erase));
-            erase.request_id = ev.value;
-            if (ioctl(g_fd_gamepad, UI_BEGIN_FF_ERASE, &erase) >= 0) {
-                for (int i = 0; i < MAX_FF_EFFECTS; i++) {
-                    if (g_ff_effects[i].id == (int)erase.effect_id) {
-                        g_ff_effects[i] = {};
-                        break;
-                    }
-                }
-                erase.retval = 0;
-                ioctl(g_fd_gamepad, UI_END_FF_ERASE, &erase);
-            }
-        } else if (ev.type == EV_FF) {
-            // Play or stop. ev.code = effect id, ev.value = play count (0 = stop)
-            int effect_id = ev.code;
-            if (ev.value == 0) {
-                g_pending_strong = 0;
-                g_pending_weak   = 0;
-            } else {
-                for (int i = 0; i < MAX_FF_EFFECTS; i++) {
-                    if (g_ff_effects[i].id == effect_id) {
-                        g_pending_strong = g_ff_effects[i].strong;
-                        g_pending_weak   = g_ff_effects[i].weak;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    if (g_pending_strong < 0) return nullptr;
+    int32_t strong = g_pending_strong.exchange(-1);
+    int32_t weak   = g_pending_weak.exchange(-1);
+    if (strong < 0) return nullptr;
+    if (weak < 0) weak = 0;
 
     jintArray result = env->NewIntArray(2);
-    jint vals[2] = { g_pending_strong, g_pending_weak };
+    jint vals[2] = { strong, weak };
     env->SetIntArrayRegion(result, 0, 2, vals);
-    g_pending_strong = -1;
-    g_pending_weak   = -1;
     return result;
 }
 
@@ -696,13 +946,21 @@ static void evdev_reader_thread_func() {
 
             char dev_name[256] = "Unknown";
             char dev_uniq[256] = "";
+            struct input_id dev_id{};
             ioctl(fd, EVIOCGNAME(sizeof(dev_name) - 1), dev_name);
             ioctl(fd, EVIOCGUNIQ(sizeof(dev_uniq) - 1), dev_uniq);
+            ioctl(fd, EVIOCGID, &dev_id);
 
             std::string name_str(dev_name);
             std::string uniq_str(dev_uniq);
 
-            if (name_str.find("Steam Controller") != std::string::npos ||
+            // Never grab our own virtual UHID Xbox Wireless Controller or sidecar uinput devices.
+            bool is_virtual_uhid = (dev_id.bustype == XBOX_UHID_BUS &&
+                                    dev_id.vendor  == XBOX_UHID_VENDOR &&
+                                    dev_id.product == XBOX_UHID_PRODUCT);
+            if (is_virtual_uhid ||
+                name_str.find("Xbox Wireless Controller") != std::string::npos ||
+                name_str.find("Steam Controller") != std::string::npos ||
                 name_str.find("Microsoft X-Box") != std::string::npos ||
                 name_str.find("Sony Interactive") != std::string::npos ||
                 name_str.find("uinput") != std::string::npos) {
@@ -722,7 +980,8 @@ static void evdev_reader_thread_func() {
                 continue;
             }
 
-            if (g_target_device_filter != "ANY") {
+            bool is_powera = (dev_id.vendor == POWERA_VENDOR_ID);
+            if (g_target_device_filter != "ANY" && !is_powera) {
                 bool match_uniq = !uniq_str.empty() && contains_ic(uniq_str, g_target_device_filter);
                 bool match_name = !name_str.empty() && contains_ic(name_str, g_target_device_filter);
                 if (!match_uniq && !match_name) {
@@ -732,7 +991,8 @@ static void evdev_reader_thread_func() {
             }
 
             if (ioctl(fd, EVIOCGRAB, 1) == 0) {
-                LOGI("EVIOCGRAB success on %s (\"%s\") - input grabbed exclusively", path.c_str(), name_str.c_str());
+                LOGI("EVIOCGRAB success on %s (\"%s\" bus=0x%04X vid=0x%04X pid=0x%04X) - input grabbed exclusively",
+                     path.c_str(), name_str.c_str(), dev_id.bustype, dev_id.vendor, dev_id.product);
             } else {
                 LOGI("EVIOCGRAB non-fatal warning on %s (\"%s\"): %s", path.c_str(), name_str.c_str(), strerror(errno));
             }

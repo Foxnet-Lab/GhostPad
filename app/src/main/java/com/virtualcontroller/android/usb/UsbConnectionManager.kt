@@ -36,10 +36,21 @@ class UsbConnectionManager(private val context: Context) {
     companion object {
         private const val TAG = "UsbConnectionManager"
         const val STEAM_VID = 0x28DE
+        const val POWERA_VID = 0x20D6
+
+        fun isSupportedVendor(vendorId: Int): Boolean =
+            vendorId == STEAM_VID || vendorId == POWERA_VID
+
+        fun isSteamController(dev: UsbDevice): Boolean = dev.vendorId == STEAM_VID
+        fun isPowerAController(dev: UsbDevice): Boolean = dev.vendorId == POWERA_VID
     }
 
     fun findSteamController(): UsbDevice? {
         return usbManager.deviceList.values.firstOrNull { it.vendorId == STEAM_VID }
+    }
+
+    fun findSupportedController(): UsbDevice? {
+        return usbManager.deviceList.values.firstOrNull { isSupportedVendor(it.vendorId) }
     }
 
     fun connect(dev: UsbDevice): Boolean {

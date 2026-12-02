@@ -27,6 +27,8 @@ import com.virtualcontroller.android.parser.SteamReportParser
 import com.virtualcontroller.android.protocol.SteamCommands
 import com.virtualcontroller.android.uinput.UInputGamepad
 import com.virtualcontroller.android.usb.HidReportReader
+import com.virtualcontroller.android.usb.PowerAProtocol
+import com.virtualcontroller.android.usb.PowerAReportReader
 import com.virtualcontroller.android.usb.SteamHidProtocol
 import com.virtualcontroller.android.usb.UsbConnectionManager
 import com.virtualcontroller.android.service.UsageStatsHelper
@@ -77,6 +79,7 @@ class ControllerService : Service() {
     private lateinit var uinput: UInputGamepad
     private var mode: InjectionMode = InjectionMode.NONE
     private var reader: HidReportReader? = null
+    private var powerAReader: PowerAReportReader? = null
     private var heartbeatJob: Job? = null
     private var initialized = false
 
@@ -283,8 +286,11 @@ class ControllerService : Service() {
             Transport.BLUETOOTH -> btManager.sendRumble(scaledStrong, scaledWeak)
             Transport.USB       -> {
                 val conn = usbManager.connection
+                val dev = usbManager.device
                 if (conn == null) {
                     Log.v(TAG, "USB rumble skipped: no connection")
+                } else if (dev != null && UsbConnectionManager.isPowerAController(dev)) {
+                    PowerAProtocol.sendRumble(conn, usbManager.endpointOut, scaledStrong, scaledWeak)
                 } else {
                     SteamHidProtocol.sendRumble(conn, scaledStrong, scaledWeak, usbManager.endpointOut)
                 }
@@ -363,9 +369,9 @@ class ControllerService : Service() {
     }
 
     private suspend fun initUsb(device: UsbDevice?): Boolean {
-        val dev = device ?: usbManager.findSteamController()
+        val dev = device ?: usbManager.findSupportedController()
         if (dev == null) {
-            Log.e(TAG, "No Steam Controller found over USB")
+            Log.e(TAG, "No supported USB controller found (Steam 0x28DE / PowerA 0x20D6)")
             return false
         }
         if (!usbManager.connect(dev)) {
@@ -374,6 +380,19 @@ class ControllerService : Service() {
         }
         val conn = usbManager.connection!!
         val ep   = usbManager.endpointIn!!
+
+        if (UsbConnectionManager.isPowerAController(dev)) {
+            Log.i(TAG, "Initialized wired PowerA USB controller (VID=0x${dev.vendorId.toString(16)} PID=0x${dev.productId.toString(16)})")
+            powerAReader = PowerAReportReader(
+                connection = conn,
+                endpointIn = ep,
+                endpointOut = usbManager.endpointOut,
+                onReport = { state, raw -> onPowerAFrame(state, raw) },
+                onError = { msg -> Log.e(TAG, "PowerA USB read error: $msg") }
+            )
+            powerAReader?.start(scope)
+            return true
+        }
 
         SteamHidProtocol.disableLizardMode(conn)
 
@@ -390,6 +409,34 @@ class ControllerService : Service() {
         )
         reader?.start(scope)
         return true
+    }
+
+    private fun onPowerAFrame(state: SteamControllerState, raw: ByteArray) {
+        if (raw.isEmpty()) return
+        _stateFlow.value = state
+        _rawReportFlow.value = raw
+        if (mode == InjectionMode.NONE) return
+
+        // PowerA wired buttons are clean mechanical switches and GIP reports are event-driven,
+        // so bypass the 3-frame Steam capacitive debounce and forward immediately.
+        val prev = confirmedState
+        confirmedState = state
+        when (mode) {
+            InjectionMode.UINPUT -> uinput.pushFrame(state)
+            InjectionMode.SHIZUKU_INJECT -> {
+                legacyInjector.injectMotion(GamepadMapper.axes(
+                    state,
+                    Prefs.getLeftCalibration(this),
+                    Prefs.getRightCalibration(this)
+                ))
+                if (prev != null) {
+                    GamepadMapper.buttons(state, prev).forEach { (keyCode, down) ->
+                        legacyInjector.injectKey(keyCode, down)
+                    }
+                }
+            }
+            InjectionMode.NONE -> Unit
+        }
     }
 
     private val inputEventListener = object : com.virtualcontroller.android.ipc.IInputEventListener.Stub() {
@@ -618,10 +665,14 @@ class ControllerService : Service() {
         try { uinput.unbind() } catch (_: Throwable) {}
         scope.cancel()
         reader?.stop()
-        // Hand the controller back to its firmware keyboard/mouse emulation, otherwise it
+        powerAReader?.stop()
+        // Hand the Steam controller back to its firmware keyboard/mouse emulation, otherwise it
         // stays mute until the firmware's own revert timeout expires.
         try {
-            usbManager.connection?.let { SteamHidProtocol.enableLizardMode(it) }
+            val dev = usbManager.device
+            if (dev != null && UsbConnectionManager.isSteamController(dev)) {
+                usbManager.connection?.let { SteamHidProtocol.enableLizardMode(it) }
+            }
             btManager.restoreLizardMode()
         } catch (t: Throwable) {
             Log.w(TAG, "Lizard restore failed: ${t.message}")

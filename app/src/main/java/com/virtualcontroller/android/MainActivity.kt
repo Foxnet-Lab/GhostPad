@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit
 enum class AppTab { HOME, PROFILES, SETTINGS }
 
 /** Full-height screens opened from a tab. They hide the tab bar and carry a back arrow. */
-enum class SubScreen { CALIBRATION, MAPPING, DEBUG, APP_PICKER }
+enum class SubScreen { CALIBRATION, MAPPING, DEBUG, APP_PICKER, LIVE_INDICATORS }
 
 class MainActivity : ComponentActivity() {
 
@@ -223,6 +223,7 @@ class MainActivity : ComponentActivity() {
                         onOpenProfiles = { sub = null; tab = AppTab.PROFILES },
                     )
                     SubScreen.DEBUG -> DebugScreen(onBack = back)
+                    SubScreen.LIVE_INDICATORS -> LiveIndicatorsScreen(onBack = back)
                     SubScreen.APP_PICKER -> AppPickerScreen(pickerProfileId, onBack = back)
                     null -> saved.SaveableStateProvider(tab) { when (tab) {
                         AppTab.HOME -> HomeScreen(
@@ -292,7 +293,7 @@ class MainActivity : ComponentActivity() {
     private fun canAutoLaunch(device: UsbDevice): Boolean =
         Prefs.getAutoLaunch(this) &&
             Prefs.getTransport(this) == Transport.USB &&
-            device.vendorId == UsbConnectionManager.STEAM_VID &&
+            UsbConnectionManager.isSupportedVendor(device.vendorId) &&
             (getSystemService(USB_SERVICE) as UsbManager).hasPermission(device) &&
             Shizuku.pingBinder() &&
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
@@ -412,12 +413,12 @@ class MainActivity : ComponentActivity() {
     private fun checkAndRequestUsb() {
         val usbManager = getSystemService(USB_SERVICE) as UsbManager
         val device = usbManager.deviceList.values.firstOrNull {
-            it.vendorId == UsbConnectionManager.STEAM_VID
+            UsbConnectionManager.isSupportedVendor(it.vendorId)
         }
 
         if (device == null) {
-            log("No Steam Controller found — plug it in first")
-            Toast.makeText(this, "No Steam Controller detected", Toast.LENGTH_LONG).show()
+            log("No supported USB controller found (Steam 0x28DE / PowerA 0x20D6) — plug it in first")
+            Toast.makeText(this, "No supported USB controller detected", Toast.LENGTH_LONG).show()
             return
         }
 
@@ -435,8 +436,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun onDeviceAttached(device: UsbDevice) {
-        if (device.vendorId != UsbConnectionManager.STEAM_VID) return
-        log("Steam Controller attached")
+        if (!UsbConnectionManager.isSupportedVendor(device.vendorId)) return
+        log("Supported USB controller attached (VID=0x${device.vendorId.toString(16)})")
         checkPermissionsAndStart()
     }
 

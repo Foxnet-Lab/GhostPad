@@ -2,4 +2,6 @@
 <resources>
     <!-- Valve Steam Controller: VID 0x28DE = 10334 decimal -->
     <usb-device vendor-id="10334" />
+    <!-- PowerA / ACCO Brands (e.g. Advantage Wired Controller for Xbox Series X|S): VID 0x20D6 = 8406 decimal -->
+    <usb-device vendor-id="8406" />
 </resources>
