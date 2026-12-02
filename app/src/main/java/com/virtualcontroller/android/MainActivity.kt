@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
     private var hasSeenActiveMode = false
 
     private val usbPermissionAction = "com.virtualcontroller.android.USB_PERMISSION"
-    private val githubRepoUrl = "https://github.com/misakidebugged/virtual-xbox-controller-android"
+    private val githubRepoUrl = "https://github.com/Foxnet-Lab/GhostPad"
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {

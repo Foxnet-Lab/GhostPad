@@ -145,7 +145,7 @@ fun SettingsScreen(
         )
         SettingsItem(
             "Source code", onClick = onGithub,
-            subtitle = "misakidebugged/virtual-xbox-controller-android on GitHub", icon = painterResource(R.drawable.ic_github),
+            subtitle = "Foxnet-Lab/GhostPad on GitHub", icon = painterResource(R.drawable.ic_github),
         )
 
         Spacer(Modifier.height(if (isWideScreen()) 16.dp else BottomBarClearance))

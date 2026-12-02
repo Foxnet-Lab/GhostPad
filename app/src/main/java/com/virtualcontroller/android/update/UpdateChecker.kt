@@ -13,7 +13,7 @@ import java.net.URL
 object UpdateChecker {
 
     private const val API_URL =
-        "https://api.github.com/repos/misakidebugged/virtual-xbox-controller-android/releases/latest"
+        "https://api.github.com/repos/Foxnet-Lab/GhostPad/releases/latest"
 
     data class ReleaseInfo(
         val tagName: String,
