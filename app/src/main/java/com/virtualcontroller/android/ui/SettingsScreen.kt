@@ -45,6 +45,7 @@ fun SettingsScreen(
     onBackupRestored: () -> Unit,
 ) {
     val dynamicAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    var showAboutDialog by remember { mutableStateOf(false) }
     // A stored DYNAMIC choice can outlive the device that could honour it (restore onto an
     // older phone), so show the palette actually in force.
     val effective = if (themeMode == ThemeMode.DYNAMIC && !dynamicAvailable) ThemeMode.STEAM else themeMode
@@ -139,6 +140,12 @@ fun SettingsScreen(
 
         SectionTitle("About", painterResource(R.drawable.ic_help))
         SettingsItem(
+            "About GhostPad",
+            subtitle = "What this app is, and why it exists",
+            icon = painterResource(R.drawable.ic_help),
+            onClick = { showAboutDialog = true },
+        )
+        SettingsItem(
             stringResource(R.string.main_check_update_desc), onClick = onCheckUpdates,
             subtitle = "Version ${BuildConfig.VERSION_NAME} · checked automatically once a day",
             icon = painterResource(R.drawable.ic_update),
@@ -149,6 +156,28 @@ fun SettingsScreen(
         )
 
         Spacer(Modifier.height(if (isWideScreen()) 16.dp else BottomBarClearance))
+    }
+
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("About GhostPad") },
+            text = {
+                Text(
+                    "GhostPad is an open-source app by Foxnet-Lab. It takes the gamepad " +
+                        "you already own — a wired PowerA/Xbox controller, a Bluetooth HID pad, " +
+                        "or a Steam Controller — and presents it to Android as an official " +
+                        "Xbox Wireless Controller through /dev/uhid (0x045E:0x02FD).\n\n" +
+                        "It is rootless: Shizuku provides shell-UID access, so no root, custom " +
+                        "ROM, or second controller is needed.\n\n" +
+                        "Version ${BuildConfig.VERSION_NAME} · MIT licensed.\n" +
+                        "Source: github.com/Foxnet-Lab/GhostPad",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) { Text("OK") }
+            },
+        )
     }
 }
 

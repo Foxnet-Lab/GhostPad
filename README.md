@@ -19,6 +19,24 @@ descriptor. Native button prompts, native aiming, no mapping hacks.
 
 ---
 
+## About
+
+GhostPad is an open-source Android app maintained by **Foxnet-Lab**. It sits between a
+physical gamepad and Android, translating that controller's inputs into the exact HID
+reports an official **Xbox Wireless Controller** sends through `/dev/uhid`. The result is a
+real `BUS_BLUETOOTH` device with VID/PID `0x045E:0x02FD`, so picky games see a genuine
+console controller instead of a virtual `uinput` pad.
+
+- **Rootless:** uses [Shizuku](https://shizuku.rikka.app/) for shell-UID access — no root, custom ROM, or second controller required.
+- **Supported inputs:** wired PowerA / Xbox GIP controllers, generic Bluetooth HID pads, and Valve Steam Controllers.
+- **Current release:** `v3.1` (versionCode `4`), signed with the XNet key and 16 KB aligned.
+- **Source & releases:** [Foxnet-Lab/GhostPad](https://github.com/Foxnet-Lab/GhostPad) · [Releases](https://github.com/Foxnet-Lab/GhostPad/releases)
+- **License:** MIT — see [LICENSE](LICENSE).
+
+Why it exists, how the translation works, and what's supported are covered below.
+
+---
+
 ## Why GhostPad Exists
 
 Android's gamepad support is uneven: many flagship mobile games ship official controller
