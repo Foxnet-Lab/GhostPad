@@ -556,7 +556,8 @@ class ControllerService : Service() {
     }
 
     /**
-     * Triggered by the notification action: cycle to the next profile (Xbox360 → XboxOne → DS4 → DualSense → ...).
+     * Triggered by the notification action: toggle between the two real outputs —
+     * Gamepad (Xbox Wireless Controller) and Desktop (mouse + keyboard).
      * Only meaningful in uinput mode; in fallback inject mode the profile is ignored.
      */
     // Guards against re-entrant taps on the "Switch profile" notification action while
@@ -741,7 +742,8 @@ class ControllerService : Service() {
             stopIntent
         ).build()
 
-        // "Switch profile" action: cycles to the next emulated controller (only useful in uinput mode).
+        // "Switch profile" action: toggles between Gamepad (Xbox Wireless) and Desktop
+        // — the two real outputs (only useful in uinput mode).
         val nextProfileIntent = PendingIntent.getService(
             this, 2,
             Intent(this, ControllerService::class.java).apply { action = ACTION_NEXT_PROFILE },
@@ -750,9 +752,9 @@ class ControllerService : Service() {
         val nextLabel = if (mode == InjectionMode.UINPUT) {
             val profiles = com.virtualcontroller.android.uinput.GamepadProfile.values()
             val next = profiles[(profile.ordinal + 1) % profiles.size]
-            "→ ${next.displayName}"
+            if (next.isMouseMode) "→ Desktop" else "→ ${next.displayName}"
         } else {
-            "Switch profile"
+            "Switch output"
         }
         val switchAction = Notification.Action.Builder(
             android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_rotate),

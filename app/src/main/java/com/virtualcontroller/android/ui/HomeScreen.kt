@@ -196,22 +196,15 @@ private fun ControlModeSection(profile: GamepadProfile, onProfile: (GamepadProfi
     ))
     if (profile.isMouseMode) return
 
+    // One real gamepad identity exists, so this is informational, not a choice.
     SectionTitle(stringResource(R.string.main_emulated_controller_label))
-    val pads = GamepadProfile.entries.filter { it.isHomeChoice }
-    DividedCard(pads.map { pad ->
-        {
-            ChoiceRow(
-                pad.displayName,
-                pad == profile,
-                { onProfile(pad) },
-                subtitle = when (pad) {
-                    GamepadProfile.XBOX_360 -> stringResource(R.string.main_emulated_xbox_wireless_sub)
-                    GamepadProfile.XBOX_ONE -> stringResource(R.string.main_emulated_xbox_one_sub)
-                    else -> null
-                },
-            )
-        }
-    })
+    SectionCard {
+        SettingsRow(
+            GamepadProfile.XBOX_WIRELESS.displayName,
+            subtitle = stringResource(R.string.main_emulated_xbox_wireless_sub),
+            icon = { Icon(painterResource(R.drawable.ic_gamepad), null, tint = MaterialTheme.colorScheme.primary) },
+        )
+    }
 }
 
 @Composable

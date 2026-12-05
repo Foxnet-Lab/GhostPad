@@ -38,7 +38,6 @@
     <string name="main_mode_desktop">Desktop</string>
     <string name="main_emulated_controller_label">Emulated controller</string>
     <string name="main_emulated_xbox_wireless_sub">Presented as Bluetooth Xbox Wireless (045E:02FD)</string>
-    <string name="main_emulated_xbox_one_sub">Presented as Bluetooth Xbox Wireless (045E:02FD)</string>
     <string name="main_gamepad_xbox360">Xbox 360</string>
     <string name="main_gamepad_xboxone">Xbox One</string>
     <string name="main_gamepad_ds4">DualShock 4</string>

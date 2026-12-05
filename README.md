@@ -115,11 +115,12 @@ product=0x02fd`, with the stock `Vendor_045e_Product_02fd.kl` key layout.
   protocol, lizard-mode management, battery status.
 
 ### Emulation & routing
-- Virtual **Xbox Wireless Controller** (`0x045E:0x02FD`) for every gamepad profile.
+- Virtual **Xbox Wireless Controller** (`0x045E:0x02FD`) — the one gamepad identity every
+  supported controller is translated into (Bus Bluetooth, `/dev/uhid`).
 - **Desktop mode** — controller drives a real mouse cursor + keyboard keys (Android TV
   friendly, with an IME-hard-keyboard fix).
-- **Foreground-app profile auto-switch** — a game bound to a profile loads automatically.
-- **Notification quick-switch** — cycle profiles without opening the app.
+- **Foreground-app profile auto-switch** — a game bound to an output loads automatically.
+- **Notification quick-switch** — toggle between Gamepad and Desktop without opening the app.
 
 ### Tuning & diagnostics
 - **Stick calibration** — dead zone, center offset, Y inversion, 2-D visualizer.
@@ -148,7 +149,7 @@ product=0x02fd`, with the stock `Vendor_045e_Product_02fd.kl` key layout.
 
 1. Install and start **Shizuku** (Wireless ADB is enough).
 2. **USB:** plug in your PowerA pad, grant the USB-access prompt, pick the **USB**
-   transport and (optionally) the emulated profile, tap **Start Service**.
+   transport and (optionally) the output (Gamepad Xbox Wireless, or Desktop), tap **Start Service**.
    **Bluetooth:** pair the pad in Android Settings, pick it (or *Any Connected Bluetooth
    Controller*) under the **Bluetooth** transport, tap **Start Service**.
 3. Grant Shizuku and notification permissions when prompted.

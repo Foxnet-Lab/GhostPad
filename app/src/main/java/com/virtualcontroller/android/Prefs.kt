@@ -120,7 +120,7 @@ object Prefs {
     }
 
     fun getProfile(context: Context): GamepadProfile {
-        val id = prefs(context).getInt(KEY_PROFILE_ID, GamepadProfile.XBOX_360.id)
+        val id = prefs(context).getInt(KEY_PROFILE_ID, GamepadProfile.XBOX_WIRELESS.id)
         return GamepadProfile.fromId(id)
     }
 
@@ -134,11 +134,11 @@ object Prefs {
         edit.apply()
     }
 
-    /** The last gamepad profile the user actively chose (defaults to Xbox 360). */
+    /** The last gamepad profile the user actively chose (defaults to Xbox Wireless). */
     fun getLastGamepadProfile(context: Context): GamepadProfile {
-        val id = prefs(context).getInt(KEY_LAST_GAMEPAD_PROFILE_ID, GamepadProfile.XBOX_360.id)
+        val id = prefs(context).getInt(KEY_LAST_GAMEPAD_PROFILE_ID, GamepadProfile.XBOX_WIRELESS.id)
         val p = GamepadProfile.fromId(id)
-        return if (p.isMouseMode) GamepadProfile.XBOX_360 else p
+        return if (p.isMouseMode) GamepadProfile.XBOX_WIRELESS else p
     }
 
     fun getTransport(context: Context): Transport =

@@ -217,8 +217,13 @@ static constexpr uint32_t XBOX_UHID_VERSION = 0x0903;
 static constexpr const char* XBOX_UHID_NAME = "Xbox Wireless Controller";
 static constexpr uint16_t POWERA_VENDOR_ID  = 0x20D6;
 
-// Gamepad profiles — all gamepad profiles now create a /dev/uhid Xbox Wireless Controller
-// (BUS_BLUETOOTH, 0x045E:0x02FD) for native game compatibility (e.g. Call of Duty: Mobile).
+// Gamepad profiles — only two real outputs exist.
+//   id 0 (XBOX_WIRELESS): /dev/uhid "Xbox Wireless Controller" (BUS_BLUETOOTH,
+//                         0x045E:0x02FD). This is the ONE gamepad identity games
+//                         see; there is no distinct Xbox One / DS4 / DualSense
+//                         emulation (older builds shipped those labels but they
+//                         all created this same device).
+//   id 4 (MOUSE):         Desktop mouse + keyboard on /dev/uinput.
 struct gamepad_profile {
     int id;
     uint16_t vid;
@@ -228,10 +233,7 @@ struct gamepad_profile {
 };
 
 static const gamepad_profile PROFILES[] = {
-    { 0, XBOX_UHID_VENDOR, XBOX_UHID_PRODUCT, XBOX_UHID_NAME,          false }, // XBOX_360 -> UHID Xbox Wireless
-    { 1, XBOX_UHID_VENDOR, XBOX_UHID_PRODUCT, XBOX_UHID_NAME,          false }, // XBOX_ONE -> UHID Xbox Wireless
-    { 2, 0x054C,           0x05C4,            XBOX_UHID_NAME,          false }, // DS4      -> UHID Xbox Wireless
-    { 3, 0x054C,           0x0CE6,            XBOX_UHID_NAME,          false }, // DualSense-> UHID Xbox Wireless
+    { 0, XBOX_UHID_VENDOR, XBOX_UHID_PRODUCT, XBOX_UHID_NAME,          false }, // XBOX_WIRELESS -> UHID Xbox Wireless
     { 4, 0x046D,           0xC077,            "Steam Controller Desktop", true }, // MOUSE
 };
 
