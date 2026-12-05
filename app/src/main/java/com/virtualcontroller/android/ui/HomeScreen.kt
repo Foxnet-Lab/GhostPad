@@ -197,9 +197,20 @@ private fun ControlModeSection(profile: GamepadProfile, onProfile: (GamepadProfi
     if (profile.isMouseMode) return
 
     SectionTitle(stringResource(R.string.main_emulated_controller_label))
-    val pads = GamepadProfile.entries.filter { !it.isMouseMode }
+    val pads = GamepadProfile.entries.filter { it.isHomeChoice }
     DividedCard(pads.map { pad ->
-        { ChoiceRow(pad.displayName, pad == profile, { onProfile(pad) }) }
+        {
+            ChoiceRow(
+                pad.displayName,
+                pad == profile,
+                { onProfile(pad) },
+                subtitle = when (pad) {
+                    GamepadProfile.XBOX_360 -> stringResource(R.string.main_emulated_xbox_wireless_sub)
+                    GamepadProfile.XBOX_ONE -> stringResource(R.string.main_emulated_xbox_one_sub)
+                    else -> null
+                },
+            )
+        }
     })
 }
 
